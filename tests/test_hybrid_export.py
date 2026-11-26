@@ -61,6 +61,7 @@ def _make_settings(tmp_path: Path) -> Settings:
         llm_rate_limit_max_retries=3,
         llm_rate_limit_base_delay=1.0,
         llm_rate_limit_max_delay=60.0,
+        llm_api_style="openai",
         svg_page_types="diagram",
     )
 

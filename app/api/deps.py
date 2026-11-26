@@ -6,14 +6,22 @@ from app.core.config import get_settings
 from app.services.bootstrap import AppServices
 
 
-def get_api_key(x_llm_api_key: str | None = Header(default=None, alias="X-LLM-API-Key")) -> str:
-    if not x_llm_api_key:
-        raise HTTPException(status_code=401, detail="缺少请求头 X-LLM-API-Key")
-    return x_llm_api_key
+def get_api_key(
+    token: str | None = Header(default=None, alias="token"),
+    x_llm_api_key: str | None = Header(default=None, alias="X-LLM-API-Key"),
+) -> str:
+    """读取调用方凭据。前端标准头为 token，X-LLM-API-Key 作为旧版兼容兜底。"""
+    key = token or x_llm_api_key
+    if not key:
+        raise HTTPException(status_code=401, detail="缺少请求头 token")
+    return key
 
 
-def get_optional_api_key(x_llm_api_key: str | None = Header(default=None, alias="X-LLM-API-Key")) -> str | None:
-    return x_llm_api_key
+def get_optional_api_key(
+    token: str | None = Header(default=None, alias="token"),
+    x_llm_api_key: str | None = Header(default=None, alias="X-LLM-API-Key"),
+) -> str | None:
+    return token or x_llm_api_key
 
 
 def get_app_services(request: Request) -> AppServices:

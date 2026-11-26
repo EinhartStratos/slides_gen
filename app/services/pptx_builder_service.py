@@ -64,6 +64,7 @@ class PptxBuilderService:
         check_rules_text: str = "",
         page_generation_rules_text: str = "",
         custom_requirements: str = "",
+        task_id: str | None = None,
     ) -> StructuredPageResult:
         """调用 LLM 生成单页结构化内容。
 
@@ -98,6 +99,7 @@ class PptxBuilderService:
             check_rules_text=check_rules_text,
             page_generation_rules_text=page_generation_rules_text,
             custom_requirements=custom_requirements,
+            task_id=task_id,
         )
         return self._sanitize_result(result)
 

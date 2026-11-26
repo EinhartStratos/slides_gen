@@ -7,7 +7,7 @@
  *   ELECTRON_RUN_AS_NODE=1 <electron-exe> slides_client.js <command> [args]
  *
  * 环境变量（由桌面客户端注入；脚本只读取，禁止打印其值）：
- *   OPENAI_API_KEY    LLM API Key（→ 请求头 X-LLM-API-Key；csas parse 接口的 token 头）
+ *   OPENAI_API_KEY    LLM API Key（→ 请求头 token；csas parse 接口的 token 头）
  *   SLIDES_EHR        用户 EHR 号（可选 → 请求头 X-User-EHR；parse 接口的 User 头）
  *   SLIDES_BASE_URL   slides_gen_server 地址（默认 http://127.0.0.1:8000/api/v1）
  *   SLIDES_PARSE_URL  文件解析接口（默认 http://82.187.34.98/csas/api/parse/file）
@@ -78,7 +78,7 @@ function parseArgs(argv) {
 
 function slidesHeaders() {
   const h = {};
-  if (API_KEY) h['X-LLM-API-Key'] = API_KEY;
+  if (API_KEY) h['token'] = API_KEY;
   if (EHR) h['X-User-EHR'] = EHR;
   return h;
 }

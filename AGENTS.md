@@ -89,6 +89,9 @@ app/
 - 所有 LLM 请求（规划、整页 SVG、单图 SVG、结构化内容）必须走 `OpenAILikePageGenerationClient`。
 - `_call_llm` 内已包含全局并发信号量（`app/infrastructure/llm/concurrency.py`）和 429/网络错误退避，调用方不要再自行加锁或重试。
 - 新增 LLM 功能必须先在 `BasePageGenerationClient`（`app/infrastructure/llm/base.py`）定义接口，再在 `OpenAILikePageGenerationClient` 实现。
+- **双上游模式**（`LLM_API_STYLE`）：`openai`（默认，opencode 直连，`{base}/v1/chat/completions`）/ `csas`（内网排队代理，`{base}/api/v3/chat/completions`）。差异点仅限 URL、`telemetry` 字段、思考开关字段名（csas 用 `think`）；鉴权双头（`token` + `Authorization`）与 SSE 排队事件解析在两种模式下恒定启用。
+- **排队错误分档重试**：`_call_llm` 抛出的 `LlmQueueError`（`app/infrastructure/llm/exceptions.py`）不重试、直接抛给业务层；`_call_with_retries` 对 QUEUE_FULL/QUEUE_TIMEOUT 做分钟级退避（1/3/5 分钟 + 抖动），普通错误维持秒级。不要在 `_call_llm` 内部对排队错误加等待——那会占住信号量。
+- 改造方案详见 `docs/model_queue_adaptation.md`。
 
 ### 4.2 Prompt 输出格式约束
 

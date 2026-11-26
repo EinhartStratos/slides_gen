@@ -36,6 +36,7 @@ def make_ftp(tmp_path) -> FtpStorage:
         llm_rate_limit_max_retries=3,
         llm_rate_limit_base_delay=0.1,
         llm_rate_limit_max_delay=1.0,
+        llm_api_style="openai",
         svg_page_types="diagram",
     )
     return FtpStorage(settings)
@@ -143,6 +144,7 @@ def make_ftp_disabled(tmp_path) -> FtpStorage:
         llm_rate_limit_max_retries=3,
         llm_rate_limit_base_delay=0.1,
         llm_rate_limit_max_delay=1.0,
+        llm_api_style="openai",
         svg_page_types="diagram",
     )
     return FtpStorage(settings)

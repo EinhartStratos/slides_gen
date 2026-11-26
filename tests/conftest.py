@@ -283,6 +283,7 @@ def test_settings(tmp_path):
         llm_rate_limit_max_retries=3,
         llm_rate_limit_base_delay=0.1,
         llm_rate_limit_max_delay=1.0,
+        llm_api_style="openai",
         svg_page_types="diagram",
         requirement_text_warn_chars=50000,
         requirement_text_max_chars=100000,
@@ -331,7 +332,7 @@ def api_key():
 
 @pytest.fixture
 def auth_headers(api_key):
-    return {"X-LLM-API-Key": api_key}
+    return {"token": api_key}
 
 
 @pytest.fixture
@@ -386,6 +387,7 @@ class MockPageGenerationClient:
         stream: bool = True,
         model: str | None = None,
         enable_thinking: bool = False,
+        task_id: str | None = None,
     ) -> str:
         """模拟原始 LLM 调用，RequirementPreprocessor 等组件可能直接使用。"""
         if use_json:
@@ -427,6 +429,7 @@ class MockPageGenerationClient:
         check_rules_text: str = "",
         page_generation_rules_text: str = "",
         custom_requirements: str = "",
+        task_id: str | None = None,
     ):
         from app.infrastructure.llm.base import PagePlanResult
 
@@ -468,6 +471,7 @@ class MockPageGenerationClient:
         check_rules_text: str = "",
         page_generation_rules_text: str = "",
         custom_requirements: str = "",
+        task_id: str | None = None,
     ):
         from app.infrastructure.llm.base import PageGenerationResult
 
@@ -491,6 +495,7 @@ class MockPageGenerationClient:
         check_rules_text: str = "",
         page_generation_rules_text: str = "",
         custom_requirements: str = "",
+        task_id: str | None = None,
     ):
         from app.infrastructure.llm.base import PageGenerationResult
 
@@ -514,6 +519,7 @@ class MockPageGenerationClient:
         check_rules_text: str = "",
         page_generation_rules_text: str = "",
         custom_requirements: str = "",
+        task_id: str | None = None,
     ):
         from app.infrastructure.llm.base import PageGenerationResult
         from app.schemas.structured_generation import GeneratedElement, StructuredPageResult

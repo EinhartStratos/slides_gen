@@ -102,7 +102,7 @@ class OrchestrationService:
         except Exception as exc:
             logger.warning("通知 Generation 聚合状态失败: %s", exc)
 
-    async def _preprocess_requirement(self, api_key: str, raw_text: str) -> ProcessedRequirement:
+    async def _preprocess_requirement(self, api_key: str, raw_text: str, task_id: str | None = None) -> ProcessedRequirement:
         """对 requirement_text 做结构化预处理，失败则返回原文。"""
         try:
             client = getattr(self.slide_service, "generation_client", None)
@@ -113,6 +113,7 @@ class OrchestrationService:
                 api_key=api_key,
                 max_input_chars=40000,
                 max_concurrency=2,
+                task_id=task_id,
             )
             return await preprocessor.preprocess(raw_text)
         except Exception as exc:
@@ -123,7 +124,7 @@ class OrchestrationService:
         task = self.task_service.get_task(api_key, task_id)
         raw_text = str(task.get("requirement_text") or "")
         if raw_text.strip():
-            processed = await self._preprocess_requirement(api_key, raw_text)
+            processed = await self._preprocess_requirement(api_key, raw_text, task_id=task_id)
             task["requirement_text"] = processed.formatted_text
             # 分块结果仅保存在内存 task 上（非 DB 列），供分页路由上下文用
             task["requirement_chunks"] = processed.chunks
@@ -519,6 +520,7 @@ class OrchestrationService:
             check_rules_text=check_rules_text,
             page_generation_rules_text=planning_rules_text,
             custom_requirements=custom_requirements,
+            task_id=task_id,
         )
         with lock:
             all_plans[page_no] = page_plan
@@ -633,6 +635,7 @@ class OrchestrationService:
                 check_rules_text=check_rules_text,
                 page_generation_rules_text=body_rules_text,
                 custom_requirements=custom_requirements,
+                task_id=task_id,
             )
 
             if page_result.get("decision_source") == "failed":
@@ -874,6 +877,7 @@ class OrchestrationService:
                 check_rules_text=check_rules_text,
                 page_generation_rules_text=page_generation_rules_text,
                 custom_requirements=custom_requirements,
+                task_id=task_id,
             )
             # 透传规划阶段 page_type：封面页据此走"保格式回填"
             if result.page_type is None and page_type:
@@ -1222,6 +1226,7 @@ class OrchestrationService:
             check_rules_text=check_rules_text,
             page_generation_rules_text=planning_rules_text,
             custom_requirements=custom_requirements,
+            task_id=task_id,
         )
 
         # 兜底：如果用户明确要求画图但模板没有 diagram 页，复用第一个合适的 content 页
@@ -1289,6 +1294,7 @@ class OrchestrationService:
                 check_rules_text=check_rules_text,
                 page_generation_rules_text=diagram_rules_text,
                 custom_requirements=custom_requirements,
+                task_id=task_id,
             )
 
             if page_result.get("decision_source") == "failed" or not page_result.get("generated_svg"):

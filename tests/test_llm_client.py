@@ -39,6 +39,7 @@ def make_settings(tmp_path) -> Settings:
         llm_rate_limit_max_retries=3,
         llm_rate_limit_base_delay=0.1,
         llm_rate_limit_max_delay=1.0,
+        llm_api_style="openai",
         svg_page_types="diagram",
     )
 
@@ -268,7 +269,7 @@ class TestCallLlmParams:
         client = make_client(tmp_path)
         captured_payload = {}
 
-        def fake_stream(payload, headers, timeout):
+        def fake_stream(payload, headers, timeout, request_id):
             captured_payload.update(payload)
             return "test response"
 
@@ -283,7 +284,7 @@ class TestCallLlmParams:
         client = make_client(tmp_path)
         captured_payload = {}
 
-        def fake_stream(payload, headers, timeout):
+        def fake_stream(payload, headers, timeout, request_id):
             captured_payload.update(payload)
             return "test response"
 

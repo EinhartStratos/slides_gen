@@ -17,7 +17,7 @@ load_dotenv(ROOT / ".env")
 
 BASE = "http://127.0.0.1:8000/api/v1"
 API_KEY = os.getenv("API_KEY", "")
-HEADERS = {"X-LLM-API-Key": API_KEY, "Content-Type": "application/json"}
+HEADERS = {"token": API_KEY, "Content-Type": "application/json"}
 
 
 def extract_result_text(path: Path) -> str:

@@ -72,7 +72,8 @@
 | `DEFAULT_TEMPLATE_ID` | 默认模板 ID（留空自动生成） | — |
 | `LLM_BASE_URL` | LLM API 基础 URL（同 HOST） | — |
 | `LLM_MODEL` | LLM 模型名称（同 BASIC_MODEL） | — |
-| `LLM_TIMEOUT_SECONDS` | LLM 请求超时秒数 | 120 |
+| `LLM_TIMEOUT_SECONDS` | LLM 无响应帧超时秒数（收到任何帧都会重置计时） | 300 |
+| `LLM_API_STYLE` | LLM 上游模式：`openai`=opencode 直连（外网默认）/ `csas`=内网排队代理（`/api/v3/chat/completions`） | openai |
 | `MAX_LLM_CONCURRENCY` | 全局 LLM 请求最大并发数（规划+生成共享） | 8 |
 | `LLM_RATE_LIMIT_MAX_RETRIES` | 429/网络错误最大重试次数 | 5 |
 | `LLM_RATE_LIMIT_BASE_DELAY` | 退避基准延迟秒数 | 1.0 |

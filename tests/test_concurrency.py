@@ -46,6 +46,7 @@ def make_concurrency_settings(tmp_path) -> Settings:
         llm_rate_limit_max_retries=3,
         llm_rate_limit_base_delay=0.1,
         llm_rate_limit_max_delay=1.0,
+        llm_api_style="openai",
         svg_page_types="diagram",
     )
 
@@ -114,7 +115,7 @@ class TestSemaphoreInCallLlm:
         max_concurrent = 0
         lock = threading.Lock()
 
-        def slow_stream(payload, headers, timeout):
+        def slow_stream(payload, headers, timeout, request_id):
             nonlocal concurrent_count, max_concurrent
             with lock:
                 concurrent_count += 1
@@ -224,7 +225,7 @@ class TestRateLimitBackoff:
         )
 
         call_count = 0
-        def always_500(payload, headers, timeout):
+        def always_500(payload, headers, timeout, request_id):
             nonlocal call_count
             call_count += 1
             raise httpx2.HTTPStatusError("500", request=response_500.request, response=response_500)

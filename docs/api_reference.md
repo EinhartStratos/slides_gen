@@ -3,7 +3,7 @@
 > 文档版本：v4，更新日期：2026-09-01
 >
 > 基础路径：`/api/v1`
-> 所有接口（除健康检查和模板列表外）需在请求头中携带 `X-LLM-API-Key`。
+> 所有接口（除健康检查和模板列表外）需在请求头中携带 `token`（LLM API Key）。旧版头 `X-LLM-API-Key` 仍兼容，优先使用 `token`。
 >
 > **接口状态标记：**
 > - **【已实现】**：当前后端代码已经提供，前端可直接联调；
@@ -145,7 +145,7 @@ curl http://127.0.0.1:8000/api/v1/templates/tpl_20260627132835_bce99ff8
 
 ```bash
 curl -X POST http://127.0.0.1:8000/api/v1/templates/import \
-  -H "X-LLM-API-Key: your-api-key" \
+  -H "token: your-api-key" \
   -F "template_name=我的模板" \
   -F "template_file=@my_template.pptx"
 ```
@@ -235,7 +235,7 @@ curl -X POST http://127.0.0.1:8000/api/v1/templates/import-builtin \
 
 ```bash
 curl -X POST http://127.0.0.1:8000/api/v1/tasks \
-  -H "X-LLM-API-Key: your-api-key" \
+  -H "token: your-api-key" \
   -H "Content-Type: application/json" \
   -d '{
     "requirement_text": "请生成一份关于信息披露优化项目的方案PPT，内容包括需求背景、需求概述、项目方案要点、实施计划等。",
@@ -300,7 +300,7 @@ curl -X POST http://127.0.0.1:8000/api/v1/tasks \
 
 ```bash
 curl http://127.0.0.1:8000/api/v1/tasks?status=completed&limit=5 \
-  -H "X-LLM-API-Key: your-api-key"
+  -H "token: your-api-key"
 ```
 
 **响应示例：**
@@ -394,7 +394,7 @@ curl http://127.0.0.1:8000/api/v1/tasks?status=completed&limit=5 \
 
 ```bash
 curl http://127.0.0.1:8000/api/v1/tasks/task_20260703160147_7358a679 \
-  -H "X-LLM-API-Key: your-api-key"
+  -H "token: your-api-key"
 ```
 
 **响应示例（运行中）：**
@@ -442,7 +442,7 @@ curl http://127.0.0.1:8000/api/v1/tasks/task_20260703160147_7358a679 \
 
 ```bash
 curl http://127.0.0.1:8000/api/v1/tasks/task_20260703160147_7358a679/pages \
-  -H "X-LLM-API-Key: your-api-key"
+  -H "token: your-api-key"
 ```
 
 **响应示例：**
@@ -512,7 +512,7 @@ curl http://127.0.0.1:8000/api/v1/tasks/task_20260703160147_7358a679/pages \
 
 ```bash
 curl http://127.0.0.1:8000/api/v1/tasks/task_20260703160147_7358a679/events?limit=10 \
-  -H "X-LLM-API-Key: your-api-key"
+  -H "token: your-api-key"
 ```
 
 **响应示例：**
@@ -576,7 +576,7 @@ curl http://127.0.0.1:8000/api/v1/tasks/task_20260703160147_7358a679/events?limi
 
 ```bash
 curl http://127.0.0.1:8000/api/v1/tasks/task_20260703160147_7358a679/artifacts \
-  -H "X-LLM-API-Key: your-api-key"
+  -H "token: your-api-key"
 ```
 
 **响应示例：**
@@ -667,7 +667,7 @@ curl http://127.0.0.1:8000/api/v1/tasks/task_20260703160147_7358a679/artifacts \
 
 ```bash
 curl -o result.pptx http://127.0.0.1:8000/api/v1/tasks/task_20260703160147_7358a679/download \
-  -H "X-LLM-API-Key: your-api-key"
+  -H "token: your-api-key"
 ```
 
 **成功响应：** 返回二进制文件，`Content-Type: application/vnd.openxmlformats-officedocument.presentationml.presentation`
@@ -692,7 +692,7 @@ curl -o result.pptx http://127.0.0.1:8000/api/v1/tasks/task_20260703160147_7358a
 
 ```bash
 curl -X POST http://127.0.0.1:8000/api/v1/tasks/task_20260703160147_7358a679/stop \
-  -H "X-LLM-API-Key: your-api-key"
+  -H "token: your-api-key"
 ```
 
 **响应示例：**
@@ -720,7 +720,7 @@ curl -X POST http://127.0.0.1:8000/api/v1/tasks/task_20260703160147_7358a679/sto
 
 ```bash
 curl -X POST http://127.0.0.1:8000/api/v1/tasks/task_20260703160147_7358a679/resume \
-  -H "X-LLM-API-Key: your-api-key"
+  -H "token: your-api-key"
 ```
 
 **响应示例：**
@@ -1371,7 +1371,7 @@ Content-Disposition: attachment; filename="body_{generation_id}.pptx"
 
 ```json
 {
-  "detail": "缺少请求头 X-LLM-API-Key"
+  "detail": "缺少请求头 token"
 }
 ```
 
@@ -1468,7 +1468,7 @@ curl http://127.0.0.1:8000/api/v1/templates
 
 # 3. 创建生成任务
 curl -X POST http://127.0.0.1:8000/api/v1/tasks \
-  -H "X-LLM-API-Key: your-api-key" \
+  -H "token: your-api-key" \
   -H "Content-Type: application/json" \
   -d '{
     "requirement_text": "请生成一份关于信息披露优化项目的方案PPT",
@@ -1482,20 +1482,20 @@ curl -X POST http://127.0.0.1:8000/api/v1/tasks \
 
 # 4. 轮询任务进度
 curl http://127.0.0.1:8000/api/v1/tasks/task_20260703160147_7358a679 \
-  -H "X-LLM-API-Key: your-api-key"
+  -H "token: your-api-key"
 
 # 5. 查看分页详情
 curl http://127.0.0.1:8000/api/v1/tasks/task_20260703160147_7358a679/pages \
-  -H "X-LLM-API-Key: your-api-key"
+  -H "token: your-api-key"
 
 # 6. 查看事件日志
 curl http://127.0.0.1:8000/api/v1/tasks/task_20260703160147_7358a679/events \
-  -H "X-LLM-API-Key: your-api-key"
+  -H "token: your-api-key"
 
 # 7. 下载最终 PPTX（任务完成后）
 curl -o result.pptx \
   http://127.0.0.1:8000/api/v1/tasks/task_20260703160147_7358a679/download \
-  -H "X-LLM-API-Key: your-api-key"
+  -H "token: your-api-key"
 ```
 
 ### 6.2 新模式前端调用顺序【新增·待实现】

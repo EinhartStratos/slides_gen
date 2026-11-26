@@ -40,6 +40,7 @@ class Settings:
     llm_rate_limit_max_retries: int
     llm_rate_limit_base_delay: float
     llm_rate_limit_max_delay: float
+    llm_api_style: str
     svg_page_types: str
     requirement_text_warn_chars: int = 50000
     requirement_text_max_chars: int = 100000
@@ -105,6 +106,7 @@ def get_settings() -> Settings:
         llm_rate_limit_max_retries=int(_get("LLM_RATE_LIMIT_MAX_RETRIES", "5") or "5"),
         llm_rate_limit_base_delay=float(_get("LLM_RATE_LIMIT_BASE_DELAY", "1.0") or "1.0"),
         llm_rate_limit_max_delay=float(_get("LLM_RATE_LIMIT_MAX_DELAY", "60.0") or "60.0"),
+        llm_api_style=_get("LLM_API_STYLE", "openai").lower() or "openai",
         svg_page_types=_get("SVG_PAGE_TYPES", "diagram"),
         requirement_text_warn_chars=int(_get("REQUIREMENT_TEXT_WARN_CHARS", "50000") or "50000"),
         requirement_text_max_chars=int(_get("REQUIREMENT_TEXT_MAX_CHARS", "100000") or "100000"),

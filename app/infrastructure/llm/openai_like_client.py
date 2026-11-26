@@ -5,18 +5,34 @@ import logging
 import random
 import re
 import time as time_module
+import uuid
+from typing import Callable, TypeVar
 
 import httpx2
 
 from app.core.config import Settings
 from app.infrastructure.llm.base import BasePageGenerationClient, PagePlanResult, PageGenerationResult
 from app.infrastructure.llm.concurrency import get_global_semaphore
+from app.infrastructure.llm.exceptions import (
+    LlmInvalidOutputError,
+    LlmQueueError,
+    LlmUpstreamError,
+    QUEUE_CODE_CANCELLED,
+    QUEUE_CODE_FULL,
+    QUEUE_CODE_TIMEOUT,
+)
 from app.infrastructure.llm.prompt_builder import PageAnalysisPromptBuilder
 from app.infrastructure.llm.structured_prompt_builder import build_structured_system_prompt, build_structured_user_prompt
 from app.schemas.structured_generation import GeneratedElement, StructuredPageResult
 
 
 logger = logging.getLogger(__name__)
+
+# 排队错误的分钟级退避（秒）：1/3/5 分钟，±20% 抖动防止多页惊群重排
+_QUEUE_RETRY_DELAYS = (60.0, 180.0, 300.0)
+_REGULAR_MAX_ATTEMPTS = 3
+
+_T = TypeVar("_T")
 
 
 class OpenAILikePageGenerationClient(BasePageGenerationClient):
@@ -29,28 +45,32 @@ class OpenAILikePageGenerationClient(BasePageGenerationClient):
         return bool(self.settings.llm_base_url and self.settings.llm_model)
 
     @property
+    def _is_csas(self) -> bool:
+        """是否为 csas 排队代理模式（对应 LLM_API_STYLE=csas）。"""
+        return getattr(self.settings, "llm_api_style", "openai") == "csas"
+
+    @property
     def _api_url(self) -> str:
         base = self.settings.llm_base_url.rstrip("/")
+        if self._is_csas:
+            # csas 网关基址（如 http://host/aicoding）→ /api/v3/chat/completions
+            return f"{base}/api/v3/chat/completions"
         if not base.endswith("/v1"):
             base = f"{base}/v1"
         return f"{base}/chat/completions"
 
-    def _call_llm(
+    def _build_payload(
         self,
-        api_key: str,
         system_prompt: str,
         user_prompt: str,
-        use_json: bool = False,
-        stream: bool = True,
-        model: str | None = None,
-        enable_thinking: bool = False,
-    ) -> str:
-        """带全局并发控制和限流退避的 LLM 调用。
-
-        信号量在 LLM 请求期间持有（含重试），请求完成后释放。
-        429 限流时优先读 Retry-After 头，无则指数退避+随机抖动。
-        网络错误（连接超时等）也做退避重试。
-        """
+        use_json: bool,
+        stream: bool,
+        model: str | None,
+        enable_thinking: bool,
+        task_id: str | None,
+        request_id: str,
+    ) -> dict:
+        """组装 chat/completions 请求体。csas 模式额外携带排队标识与 telemetry。"""
         payload: dict = {
             "model": model or self.settings.llm_model,
             "temperature": 0.2,
@@ -61,15 +81,60 @@ class OpenAILikePageGenerationClient(BasePageGenerationClient):
             ],
         }
         if enable_thinking:
-            payload["enable_thinking"] = True
+            # 字段名按上游分叉：csas 用 think（传 enable_thinking 无效），opencode 用 enable_thinking
+            payload["think" if self._is_csas else "enable_thinking"] = True
         if use_json:
             payload["response_format"] = {"type": "json_object"}
+        if self._is_csas:
+            # 排队队列以 request_id 为元素标识，便于与服务端日志对齐排障
+            payload["request_id"] = request_id
+            payload["telemetry"] = {
+                "requestId": request_id,
+                "chatId": task_id or request_id,
+                "name": "",
+                "pluginVersion": "2.6.0",
+                "userInput": "",
+                "chatType": "2",
+                "extraInfo": {"type": "chat", "skipForm": True, "answeredSlots": None, "formCount": 0},
+                "functionName": "技术方案生成",
+                "ideName": "web",
+                "ideVersion": "1.0",
+            }
+        return payload
 
-        headers = {
+    @staticmethod
+    def _build_headers(api_key: str, task_id: str | None, request_id: str) -> dict:
+        """组装请求头。token 与 Authorization 双头都传（csas 认 token，opencode 认 Bearer）。"""
+        return {
             "Content-Type": "application/json",
             "Authorization": f"Bearer {api_key}",
-            "x-opencode-session": "x-opencode-session",
+            "token": api_key,
+            # opencode 只要求该头存在，填 task_id 兼具排障价值；无任务上下文时回退 requestId
+            "x-opencode-session": task_id or request_id,
         }
+
+    def _call_llm(
+        self,
+        api_key: str,
+        system_prompt: str,
+        user_prompt: str,
+        use_json: bool = False,
+        stream: bool = True,
+        model: str | None = None,
+        enable_thinking: bool = False,
+        task_id: str | None = None,
+    ) -> str:
+        """带全局并发控制和限流退避的 LLM 调用。
+
+        信号量在 LLM 请求期间持有（含重试），请求完成后释放。
+        排队类错误（LlmQueueError）不在此处重试，直接抛给业务层做分钟级退避，
+        避免占住信号量睡觉；429 限流与上游/网络错误做秒级退避重试。
+        """
+        request_id = uuid.uuid4().hex
+        payload = self._build_payload(
+            system_prompt, user_prompt, use_json, stream, model, enable_thinking, task_id, request_id,
+        )
+        headers = self._build_headers(api_key, task_id, request_id)
         timeout = httpx2.Timeout(self.settings.llm_timeout_seconds, connect=30.0)
 
         max_retries = self.settings.llm_rate_limit_max_retries
@@ -82,8 +147,21 @@ class OpenAILikePageGenerationClient(BasePageGenerationClient):
             for attempt in range(1, max_retries + 1):
                 try:
                     if stream:
-                        return self._call_stream(payload, headers, timeout)
-                    return self._call_non_stream(payload, headers, timeout)
+                        return self._call_stream(payload, headers, timeout, request_id)
+                    return self._call_non_stream(payload, headers, timeout, request_id)
+                except LlmQueueError:
+                    # 排队类错误直接抛出：业务层做分钟级退避，此处（持有信号量）不久睡
+                    raise
+                except LlmUpstreamError as exc:
+                    delay = min(base_delay * (2 ** (attempt - 1)) + random.uniform(0, 1), max_delay)
+                    logger.warning(
+                        "LLM 上游错误 (requestId=%s, attempt=%s/%s): %s，等待 %.1fs 后重试",
+                        request_id, attempt, max_retries, exc, delay,
+                    )
+                    if attempt < max_retries:
+                        time_module.sleep(delay)
+                        continue
+                    raise
                 except httpx2.HTTPStatusError as exc:
                     status_code = exc.response.status_code
                     if status_code == 429:
@@ -132,8 +210,16 @@ class OpenAILikePageGenerationClient(BasePageGenerationClient):
             delay = base_delay * (2 ** (attempt - 1)) + random.uniform(0, 1)
         return min(delay, max_delay)
 
-    def _call_stream(self, payload: dict, headers: dict, timeout: httpx2.Timeout) -> str:
+    def _call_stream(self, payload: dict, headers: dict, timeout: httpx2.Timeout, request_id: str) -> str:
+        """流式调用，按 SSE 规范分帧解析。
+
+        以空行为帧分隔，帧内识别 event:/data: 行。
+        queue_status 具名事件只记日志；queue_rejected 具名事件抛 LlmQueueError；
+        混在数据帧里的上游错误（UPSTREAM_*）抛 LlmUpstreamError。
+        """
         content_parts: list[str] = []
+        # 排队位置去重状态：只在名次变化时打 INFO，避免 20s 心跳刷日志
+        queue_state: dict = {"last_position": None}
         with httpx2.Client(timeout=timeout) as client:
             with client.stream(
                 "POST",
@@ -149,33 +235,186 @@ class OpenAILikePageGenerationClient(BasePageGenerationClient):
                         response.status_code, self._api_url, body_text,
                     )
                     response.raise_for_status()
+                frame_lines: list[str] = []
+                done = False
                 for line in response.iter_lines():
-                    if not line:
+                    line = line.rstrip("\r")
+                    if line:
+                        frame_lines.append(line)
                         continue
-                    if line.startswith("data: "):
-                        data_str = line[6:]
-                        if data_str.strip() == "[DONE]":
-                            break
-                        try:
-                            chunk = json.loads(data_str)
-                            choices = chunk.get("choices") or [{}]
-                            if not choices:
-                                continue
-                            delta = choices[0].get("delta", {})
-                            text = delta.get("content")
-                            if text:
-                                content_parts.append(text)
-                        except (json.JSONDecodeError, IndexError, AttributeError):
-                            logger.debug("跳过无法解析的 SSE 行: %s", data_str[:80])
+                    # 空行 = 一帧结束
+                    if not frame_lines:
+                        continue
+                    if self._handle_sse_frame(frame_lines, content_parts, request_id, queue_state):
+                        done = True
+                        break
+                    frame_lines = []
+                if not done and frame_lines:
+                    # 连接关闭时冲刷尾部残余帧
+                    self._handle_sse_frame(frame_lines, content_parts, request_id, queue_state)
         return "".join(content_parts)
 
-    def _call_non_stream(self, payload: dict, headers: dict, timeout: httpx2.Timeout) -> str:
+    def _handle_sse_frame(
+        self,
+        lines: list[str],
+        content_parts: list[str],
+        request_id: str,
+        queue_state: dict | None = None,
+    ) -> bool:
+        """处理一个 SSE 帧。返回 True 表示收到 [DONE] 应结束读取。
+
+        排队/上游错误以异常抛出，由调用方按类型分档处理。
+        """
+        event = "message"
+        data_lines: list[str] = []
+        for line in lines:
+            if line.startswith("event:"):
+                event = line[len("event:"):].strip()
+            elif line.startswith("data:"):
+                value = line[len("data:"):]
+                if value.startswith(" "):
+                    value = value[1:]
+                data_lines.append(value)
+            # 忽略 id: / retry: / 注释行（: 开头）
+        data = "\n".join(data_lines)
+
+        if event == "queue_status":
+            try:
+                status = json.loads(data)
+                position = status.get("position")
+                if queue_state is None or position != queue_state.get("last_position"):
+                    logger.info(
+                        "LLM 排队中 (requestId=%s): position=%s queueSize=%s",
+                        request_id, position, status.get("queueSize"),
+                    )
+                if queue_state is not None:
+                    queue_state["last_position"] = position
+            except json.JSONDecodeError:
+                logger.debug("跳过无法解析的 queue_status 帧: %s", data[:80])
+            return False
+
+        if event == "queue_rejected":
+            error = self._parse_error_payload(data)
+            logger.warning(
+                "LLM 排队被拒 (requestId=%s): %s %s",
+                request_id, error["code"], error["message"],
+            )
+            raise LlmQueueError(error["code"], error["message"], error.get("trace_id"))
+
+        # 无名事件：模型数据帧或结束标记
+        if not data.strip():
+            return False
+        if data.strip() == "[DONE]":
+            return True
+
+        try:
+            chunk = json.loads(data)
+        except json.JSONDecodeError:
+            logger.debug("跳过无法解析的 SSE 数据帧: %s", data[:80])
+            return False
+        if isinstance(chunk, dict) and isinstance(chunk.get("error"), dict):
+            # 流内上游错误（UPSTREAM_STREAM_ERROR / UPSTREAM_TIMEOUT 等），HTTP 恒 200 不代表成功
+            error = chunk["error"]
+            raise LlmUpstreamError(
+                str(error.get("code", "UPSTREAM_ERROR")),
+                str(error.get("message", "上游错误")),
+                error.get("traceId") or error.get("trace_id"),
+            )
+        try:
+            choices = chunk.get("choices") or [{}]
+            if not choices:
+                return False
+            delta = choices[0].get("delta", {})
+            text = delta.get("content")
+            if text:
+                content_parts.append(text)
+        except (IndexError, AttributeError):
+            logger.debug("跳过结构异常的 SSE 数据帧: %s", data[:80])
+        return False
+
+    @staticmethod
+    def _parse_error_payload(data: str) -> dict:
+        """解析 csas 统一错误体 {"error":{"code","message","traceId"}}。"""
+        try:
+            payload = json.loads(data)
+        except json.JSONDecodeError:
+            payload = None
+        error = payload.get("error") if isinstance(payload, dict) else None
+        if not isinstance(error, dict):
+            return {"code": "UNKNOWN", "message": data[:200], "trace_id": None}
+        return {
+            "code": str(error.get("code", "UNKNOWN")),
+            "message": str(error.get("message", "")),
+            "trace_id": error.get("traceId") or error.get("trace_id"),
+        }
+
+    @staticmethod
+    def _raise_structured_error(response: httpx2.Response) -> None:
+        """非流式错误体若为 csas 结构化错误（排队/上游），转为对应异常抛出。
+
+        无法识别时静默返回，由调用方走 raise_for_status。
+        """
+        try:
+            payload = response.json()
+        except Exception:
+            return
+        error = payload.get("error") if isinstance(payload, dict) else None
+        if not isinstance(error, dict):
+            return
+        code = str(error.get("code", ""))
+        message = str(error.get("message", ""))
+        trace_id = error.get("traceId") or error.get("trace_id")
+        if code in (QUEUE_CODE_FULL, QUEUE_CODE_TIMEOUT, QUEUE_CODE_CANCELLED):
+            raise LlmQueueError(code, message, trace_id)
+        if code.startswith("UPSTREAM_"):
+            raise LlmUpstreamError(code, message, trace_id)
+
+    def _call_non_stream(self, payload: dict, headers: dict, timeout: httpx2.Timeout, request_id: str) -> str:
         payload["stream"] = False
         with httpx2.Client(timeout=timeout) as client:
             response = client.post(self._api_url, json=payload, headers=headers)
+            if response.status_code >= 400:
+                self._raise_structured_error(response)
             response.raise_for_status()
             model_payload = response.json()
             return model_payload["choices"][0]["message"]["content"]
+
+    def _call_with_retries(self, page_no: int, label: str, operation: Callable[[], _T]) -> _T:
+        """统一的 LLM 业务调用重试封装，按错误类型分档退避。
+
+        - 排队错误（QUEUE_FULL/QUEUE_TIMEOUT）：分钟级退避（1/3/5 分钟 + ±20% 抖动），
+          最多重试 3 次。退避发生在业务层，此时 _call_llm 已释放全局信号量，
+          不会占住并发槽睡觉。
+        - 排队取消等其他排队码：不重试，直接抛出。
+        - 其他异常（网络/上游/解析）：秒级退避（2*attempt），最多 3 次尝试。
+        两类预算独立计数：排队等待不消耗普通错误的重试次数。
+        """
+        regular_attempt = 0
+        queue_attempt = 0
+        while True:
+            try:
+                return operation()
+            except LlmQueueError as exc:
+                if not exc.retryable or queue_attempt >= len(_QUEUE_RETRY_DELAYS):
+                    raise
+                delay = _QUEUE_RETRY_DELAYS[queue_attempt] * random.uniform(0.8, 1.2)
+                queue_attempt += 1
+                logger.warning(
+                    "LLM %s 排队被拒 (page=%s, %s)，%.1f 分钟后重新排队 (%s/%s)",
+                    label, page_no, exc, delay / 60, queue_attempt, len(_QUEUE_RETRY_DELAYS),
+                )
+                time_module.sleep(delay)
+            except Exception as exc:
+                regular_attempt += 1
+                if regular_attempt >= _REGULAR_MAX_ATTEMPTS:
+                    raise
+                delay = 2 * regular_attempt
+                logger.warning(
+                    "LLM %s 失败 (page=%s, attempt=%s/%s): %s: %s，%ss 后重试",
+                    label, page_no, regular_attempt, _REGULAR_MAX_ATTEMPTS,
+                    type(exc).__name__, exc, delay,
+                )
+                time_module.sleep(delay)
 
     def plan_single_page(
         self,
@@ -190,43 +429,44 @@ class OpenAILikePageGenerationClient(BasePageGenerationClient):
         check_rules_text: str = "",
         page_generation_rules_text: str = "",
         custom_requirements: str = "",
+        task_id: str | None = None,
     ) -> PagePlanResult:
         if not self.enabled or not api_key.strip():
             return self._plan_fallback_single(page_no, page_name, total_pages)
-        max_retries = 3
-        for attempt in range(1, max_retries + 1):
-            try:
-                content = self._call_llm(
-                    api_key=api_key,
-                    system_prompt=self.prompt_builder.build_plan_system_prompt(
-                        check_rules_text=check_rules_text,
-                        page_generation_rules_text=page_generation_rules_text,
-                        custom_requirements=custom_requirements,
-                    ),
-                    user_prompt=self.prompt_builder.build_plan_user_prompt(
-                        requirement_text=requirement_text,
-                        page_no=page_no,
-                        page_name=page_name,
-                        svg_content=svg_content,
-                        page_generation_rules_text=page_generation_rules_text,
-                        custom_requirements=custom_requirements,
-                    ),
-                    use_json=True,
-                    stream=True,
-                    model=model,
-                    enable_thinking=enable_thinking,
-                )
-                logger.info("LLM 页面规划返回 (page=%s): %s", page_no, content[:200])
-                plan = self._parse_single_plan_response(content, page_no, page_name)
-                if not plan.should_generate:
-                    logger.info("第 %s 页跳过，原因: %s", page_no, plan.skip_reason)
-                return plan
-            except Exception as exc:
-                logger.warning("LLM 页面规划失败 (page=%s, attempt=%s/%s): %s: %s", page_no, attempt, max_retries, type(exc).__name__, exc)
-                if attempt < max_retries:
-                    time_module.sleep(2 * attempt)
-        logger.warning("LLM 页面规划重试 %s 次仍失败 (page=%s)，回退启发式逻辑", max_retries, page_no)
-        return self._plan_fallback_single(page_no, page_name, total_pages)
+
+        def _operation() -> PagePlanResult:
+            content = self._call_llm(
+                api_key=api_key,
+                system_prompt=self.prompt_builder.build_plan_system_prompt(
+                    check_rules_text=check_rules_text,
+                    page_generation_rules_text=page_generation_rules_text,
+                    custom_requirements=custom_requirements,
+                ),
+                user_prompt=self.prompt_builder.build_plan_user_prompt(
+                    requirement_text=requirement_text,
+                    page_no=page_no,
+                    page_name=page_name,
+                    svg_content=svg_content,
+                    page_generation_rules_text=page_generation_rules_text,
+                    custom_requirements=custom_requirements,
+                ),
+                use_json=True,
+                stream=True,
+                model=model,
+                enable_thinking=enable_thinking,
+                task_id=task_id,
+            )
+            logger.info("LLM 页面规划返回 (page=%s): %s", page_no, content[:200])
+            plan = self._parse_single_plan_response(content, page_no, page_name)
+            if not plan.should_generate:
+                logger.info("第 %s 页跳过，原因: %s", page_no, plan.skip_reason)
+            return plan
+
+        try:
+            return self._call_with_retries(page_no, "页面规划", _operation)
+        except Exception as exc:
+            logger.warning("LLM 页面规划重试仍失败 (page=%s)，回退启发式逻辑: %s", page_no, exc)
+            return self._plan_fallback_single(page_no, page_name, total_pages)
 
     def generate_page_svg(
         self,
@@ -242,53 +482,51 @@ class OpenAILikePageGenerationClient(BasePageGenerationClient):
         check_rules_text: str = "",
         page_generation_rules_text: str = "",
         custom_requirements: str = "",
+        task_id: str | None = None,
     ) -> PageGenerationResult:
         if not self.enabled or not api_key.strip():
             return self._generate_fallback(page_no, page_name)
-        max_retries = 3
-        for attempt in range(1, max_retries + 1):
-            try:
-                content = self._call_llm(
-                    api_key=api_key,
-                    system_prompt=self.prompt_builder.build_generate_system_prompt(
-                        page_type,
-                        check_rules_text=check_rules_text,
-                        page_generation_rules_text=page_generation_rules_text,
-                        custom_requirements=custom_requirements,
-                    ),
-                    user_prompt=self.prompt_builder.build_generate_user_prompt(
-                        requirement_text=requirement_text,
-                        page_no=page_no,
-                        page_name=page_name,
-                        page_type=page_type,
-                        page_title=page_title,
-                        svg_content=svg_content,
-                        page_generation_rules_text=page_generation_rules_text,
-                        custom_requirements=custom_requirements,
-                    ),
-                    model=model,
-                    enable_thinking=enable_thinking,
-                )
-                svg_text = self._extract_svg(content)
-                if not svg_text:
-                    logger.warning("LLM 返回内容中未找到有效 SVG (page=%s, attempt=%s/%s)", page_no, attempt, max_retries)
-                    if attempt < max_retries:
-                        time_module.sleep(2 * attempt)
-                        continue
-                    return self._generate_failed(page_no, page_name, raw_response=content)
-                return PageGenerationResult(
+
+        def _operation() -> PageGenerationResult:
+            content = self._call_llm(
+                api_key=api_key,
+                system_prompt=self.prompt_builder.build_generate_system_prompt(
+                    page_type,
+                    check_rules_text=check_rules_text,
+                    page_generation_rules_text=page_generation_rules_text,
+                    custom_requirements=custom_requirements,
+                ),
+                user_prompt=self.prompt_builder.build_generate_user_prompt(
+                    requirement_text=requirement_text,
                     page_no=page_no,
                     page_name=page_name,
-                    generated_svg=svg_text,
-                    decision_source="llm",
-                    raw_response_text=content,
-                )
-            except Exception as exc:
-                logger.warning("LLM 页面生成失败 (page=%s, attempt=%s/%s): %s", page_no, attempt, max_retries, exc)
-                if attempt < max_retries:
-                    time_module.sleep(2 * attempt)
-        logger.warning("LLM 页面生成重试 %s 次仍失败 (page=%s)，该页将不输出", max_retries, page_no)
-        return self._generate_failed(page_no, page_name, raw_response="重试3次仍失败")
+                    page_type=page_type,
+                    page_title=page_title,
+                    svg_content=svg_content,
+                    page_generation_rules_text=page_generation_rules_text,
+                    custom_requirements=custom_requirements,
+                ),
+                model=model,
+                enable_thinking=enable_thinking,
+                task_id=task_id,
+            )
+            svg_text = self._extract_svg(content)
+            if not svg_text:
+                raise LlmInvalidOutputError("LLM 返回内容中未找到有效 SVG", raw_response=content)
+            return PageGenerationResult(
+                page_no=page_no,
+                page_name=page_name,
+                generated_svg=svg_text,
+                decision_source="llm",
+                raw_response_text=content,
+            )
+
+        try:
+            return self._call_with_retries(page_no, "页面生成", _operation)
+        except Exception as exc:
+            raw_response = getattr(exc, "raw_response", None) or f"重试多次仍失败: {exc}"
+            logger.warning("LLM 页面生成重试仍失败 (page=%s)，该页将不输出: %s", page_no, exc)
+            return self._generate_failed(page_no, page_name, raw_response=raw_response)
 
     def generate_diagram_svg(
         self,
@@ -302,51 +540,49 @@ class OpenAILikePageGenerationClient(BasePageGenerationClient):
         check_rules_text: str = "",
         page_generation_rules_text: str = "",
         custom_requirements: str = "",
+        task_id: str | None = None,
     ) -> PageGenerationResult:
         """生成单张图形 SVG（不依赖模板整页 SVG）。"""
         if not self.enabled or not api_key.strip():
             return self._generate_fallback_diagram(page_no, page_name)
-        max_retries = 3
-        for attempt in range(1, max_retries + 1):
-            try:
-                content = self._call_llm(
-                    api_key=api_key,
-                    system_prompt=self.prompt_builder.build_diagram_system_prompt(
-                        check_rules_text=check_rules_text,
-                        page_generation_rules_text=page_generation_rules_text,
-                        custom_requirements=custom_requirements,
-                    ),
-                    user_prompt=self.prompt_builder.build_diagram_user_prompt(
-                        requirement_text=requirement_text,
-                        page_no=page_no,
-                        page_name=page_name,
-                        page_title=page_title,
-                        page_generation_rules_text=page_generation_rules_text,
-                        custom_requirements=custom_requirements,
-                    ),
-                    model=model,
-                    enable_thinking=enable_thinking,
-                )
-                svg_text = self._extract_svg(content)
-                if not svg_text:
-                    logger.warning("LLM 返回内容中未找到有效 SVG (diagram page=%s, attempt=%s/%s)", page_no, attempt, max_retries)
-                    if attempt < max_retries:
-                        time_module.sleep(2 * attempt)
-                        continue
-                    return self._generate_failed(page_no, page_name, raw_response=content)
-                return PageGenerationResult(
+
+        def _operation() -> PageGenerationResult:
+            content = self._call_llm(
+                api_key=api_key,
+                system_prompt=self.prompt_builder.build_diagram_system_prompt(
+                    check_rules_text=check_rules_text,
+                    page_generation_rules_text=page_generation_rules_text,
+                    custom_requirements=custom_requirements,
+                ),
+                user_prompt=self.prompt_builder.build_diagram_user_prompt(
+                    requirement_text=requirement_text,
                     page_no=page_no,
                     page_name=page_name,
-                    generated_svg=svg_text,
-                    decision_source="llm",
-                    raw_response_text=content,
-                )
-            except Exception as exc:
-                logger.warning("LLM 图形生成失败 (diagram page=%s, attempt=%s/%s): %s", page_no, attempt, max_retries, exc)
-                if attempt < max_retries:
-                    time_module.sleep(2 * attempt)
-        logger.warning("LLM 图形生成重试 %s 次仍失败 (diagram page=%s)，该页将不输出", max_retries, page_no)
-        return self._generate_failed(page_no, page_name, raw_response="重试3次仍失败")
+                    page_title=page_title,
+                    page_generation_rules_text=page_generation_rules_text,
+                    custom_requirements=custom_requirements,
+                ),
+                model=model,
+                enable_thinking=enable_thinking,
+                task_id=task_id,
+            )
+            svg_text = self._extract_svg(content)
+            if not svg_text:
+                raise LlmInvalidOutputError("LLM 返回内容中未找到有效 SVG", raw_response=content)
+            return PageGenerationResult(
+                page_no=page_no,
+                page_name=page_name,
+                generated_svg=svg_text,
+                decision_source="llm",
+                raw_response_text=content,
+            )
+
+        try:
+            return self._call_with_retries(page_no, "图形生成", _operation)
+        except Exception as exc:
+            raw_response = getattr(exc, "raw_response", None) or f"重试多次仍失败: {exc}"
+            logger.warning("LLM 图形生成重试仍失败 (diagram page=%s)，该页将不输出: %s", page_no, exc)
+            return self._generate_failed(page_no, page_name, raw_response=raw_response)
 
     def _generate_fallback_diagram(self, page_no: int, page_name: str) -> PageGenerationResult:
         """LLM 未配置时的安全 fallback：返回一张占位示意图。"""
@@ -382,6 +618,7 @@ class OpenAILikePageGenerationClient(BasePageGenerationClient):
         check_rules_text: str = "",
         page_generation_rules_text: str = "",
         custom_requirements: str = "",
+        task_id: str | None = None,
     ) -> StructuredPageResult:
         """结构化内容生成：LLM 输出 JSON（文本/表格），不输出 SVG。"""
         if not self.enabled or not api_key.strip():
@@ -391,36 +628,36 @@ class OpenAILikePageGenerationClient(BasePageGenerationClient):
                 skip_reason="LLM 未配置或 API Key 为空",
                 elements=[],
             )
-        max_retries = 3
-        for attempt in range(1, max_retries + 1):
-            try:
-                content = self._call_llm(
-                    api_key=api_key,
-                    system_prompt=build_structured_system_prompt(
-                        check_rules_text=check_rules_text,
-                        page_generation_rules_text=page_generation_rules_text,
-                        custom_requirements=custom_requirements,
-                    ),
-                    user_prompt=build_structured_user_prompt(
-                        requirement_text,
-                        page_rule,
-                        page_generation_rules_text=page_generation_rules_text,
-                        custom_requirements=custom_requirements,
-                    ),
-                    use_json=True,
-                    stream=True,
-                    model=model,
-                    enable_thinking=enable_thinking,
-                )
-                logger.info("LLM 结构化生成返回 (page=%s): %s", page_no, content[:200])
-                return self._parse_structured_result(content, page_no)
-            except Exception as exc:
-                logger.warning("LLM 结构化生成失败 (page=%s, attempt=%s/%s): %s", page_no, attempt, max_retries, exc)
-                if attempt < max_retries:
-                    time_module.sleep(2 * attempt)
-        # 重试耗尽必须抛异常而不是返回"跳过"——LLM 故障与"模型主动判断不生成"
-        # 语义不同，前者应记为页级失败，让任务状态能如实反映失败
-        raise RuntimeError(f"LLM 结构化生成重试 {max_retries} 次仍失败 (page={page_no})")
+
+        def _operation() -> StructuredPageResult:
+            content = self._call_llm(
+                api_key=api_key,
+                system_prompt=build_structured_system_prompt(
+                    check_rules_text=check_rules_text,
+                    page_generation_rules_text=page_generation_rules_text,
+                    custom_requirements=custom_requirements,
+                ),
+                user_prompt=build_structured_user_prompt(
+                    requirement_text,
+                    page_rule,
+                    page_generation_rules_text=page_generation_rules_text,
+                    custom_requirements=custom_requirements,
+                ),
+                use_json=True,
+                stream=True,
+                model=model,
+                enable_thinking=enable_thinking,
+                task_id=task_id,
+            )
+            logger.info("LLM 结构化生成返回 (page=%s): %s", page_no, content[:200])
+            return self._parse_structured_result(content, page_no)
+
+        try:
+            return self._call_with_retries(page_no, "结构化生成", _operation)
+        except Exception as exc:
+            # 重试耗尽必须抛异常而不是返回"跳过"——LLM 故障与"模型主动判断不生成"
+            # 语义不同，前者应记为页级失败，让任务状态能如实反映失败
+            raise RuntimeError(f"LLM 结构化生成重试多次仍失败 (page={page_no}): {exc}") from exc
 
     @staticmethod
     def _parse_structured_result(content: str, page_no: int) -> StructuredPageResult:

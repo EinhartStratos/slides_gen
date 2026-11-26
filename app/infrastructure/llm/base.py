@@ -42,6 +42,7 @@ class BasePageGenerationClient(ABC):
         check_rules_text: str = "",
         page_generation_rules_text: str = "",
         custom_requirements: str = "",
+        task_id: str | None = None,
     ) -> PagePlanResult:
         raise NotImplementedError
 
@@ -60,6 +61,7 @@ class BasePageGenerationClient(ABC):
         check_rules_text: str = "",
         page_generation_rules_text: str = "",
         custom_requirements: str = "",
+        task_id: str | None = None,
     ) -> PageGenerationResult:
         raise NotImplementedError
 
@@ -76,6 +78,7 @@ class BasePageGenerationClient(ABC):
         check_rules_text: str = "",
         page_generation_rules_text: str = "",
         custom_requirements: str = "",
+        task_id: str | None = None,
     ) -> PageGenerationResult:
         raise NotImplementedError
 
@@ -92,5 +95,6 @@ class BasePageGenerationClient(ABC):
         check_rules_text: str = "",
         page_generation_rules_text: str = "",
         custom_requirements: str = "",
+        task_id: str | None = None,
     ) -> StructuredPageResult:
         raise NotImplementedError

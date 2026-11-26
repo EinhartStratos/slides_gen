@@ -65,7 +65,7 @@ done
 
 | 变量 | 用途 |
 |---|---|
-| `OPENAI_API_KEY` | LLM API Key → `X-LLM-API-Key` 头 / parse 接口 `token` 头 |
+| `OPENAI_API_KEY` | LLM API Key → `token` 头 / parse 接口 `token` 头 |
 | `SLIDES_EHR` | EHR 号 → `X-User-EHR` 头 / parse `User` 头（可选） |
 | `SLIDES_BASE_URL` | 服务地址（默认 `http://127.0.0.1:8000/api/v1`） |
 | `SLIDES_EXE` | 客户端 Electron exe 路径（可选覆盖；缺省时包装脚本自动定位正在运行的客户端） |

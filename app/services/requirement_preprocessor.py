@@ -255,10 +255,12 @@ class RequirementPreprocessor:
         api_key: str | None = None,
         max_input_chars: int = 20000,
         max_concurrency: int = 3,
+        task_id: str | None = None,
     ) -> None:
         self.llm_client = llm_client
         self.api_key = api_key
         self.max_input_chars = max_input_chars
+        self.task_id = task_id
         self._semaphore = asyncio.Semaphore(max_concurrency)
 
     async def preprocess(self, raw_text: str) -> ProcessedRequirement:
@@ -456,9 +458,12 @@ class RequirementPreprocessor:
                 system_prompt=task.system_prompt,
                 user_prompt=source,
                 use_json=task.is_json,
-                stream=False,
+                # 走流式：csas 排队代理在排队期间推送心跳帧续活连接，
+                # 非流式无任何中间帧，排队+生成全程挂起极易触发读超时
+                stream=True,
                 model=None,
                 enable_thinking=False,
+                task_id=self.task_id,
             )
             return {"task": task, "result": self._parse_result(task, result)}
         except Exception as exc:

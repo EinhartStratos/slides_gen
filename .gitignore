@@ -6,6 +6,7 @@ __pycache__/
 .venv/
 venv/
 # .env
+ref/
 .python-version
 uv.lock
 .pytest_cache/
